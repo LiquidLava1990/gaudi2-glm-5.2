@@ -1,4 +1,6 @@
-# gaudi2-glm-5.2
+# GLM-5.2 on Intel Gaudi 2 with vLLM (int4 AutoRound MoE, 8 HPUs)
+
+`gaudi2-glm-5.2` · [all Gaudi 2 recipes](https://github.com/LiquidLava1990)
 
 Build and serving recipes for GLM-5.2 on one node of eight Intel Gaudi 2 (HL-225, 96 GB) cards with vLLM. The model uses int4 MoE experts quantized with AutoRound (`GLM-5.2-int4-experts-AutoRound`). The repo holds the champion serving config, about 220 experiment configs, build and quantization scripts, and an optimization project (`mmel/`) with written reports.
 
