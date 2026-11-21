@@ -1,0 +1,67 @@
+--- G2: the L6 wire-in — the ONE-LINE (3-line) runner edit. READY, UNAPPLIED. ---
+#
+# DO NOT APPLY in the G1 build lane. The orchestrator applies this AFTER both the
+# G1 lane (this) and the concurrent spec-decode lane land in hpu_model_runner.py,
+# so the two edits to that file are reconciled in ONE pass (G1 must NOT touch
+# hpu_model_runner.py — the spec-decode agent owns concurrent edits to it).
+#
+# Target: vllm-gaudi-patch/worker/hpu_model_runner.py
+# Anchor: apply_model_specific_patches(model_runner)  (def at :634), append AFTER
+#         the existing `apply_hpu_llama4_post_load_patches(model_runner.model)` line
+#         (verified at :641 this pass). This is the sanctioned per-model-type patch
+#         hook; it runs BEFORE `_maybe_wrap_in_hpu_graph` (:4756) so the swapped
+#         decoder `.forward` is what the bridge captures (the correct order).
+#
+# Effect: default-off no-op. With MODERN_MOE_EXEC unset the import of G1 still
+#         flips chain_is_wired() True, but mmel_l6_apply_patches returns at gate 1
+#         (flag off) and installs NOTHING -> the serve is byte-for-byte stock. With
+#         MODERN_MOE_EXEC=1 (+ optional MODERN_MOE_EXEC_FAMILIES=glm_moe_dsa) the
+#         seam installs OUR chained-exec forward (G1) on every DeepseekV2DecoderLayer.
+#
+# NOTE on the import of mmel_l6_chain (G1): importing it is what makes
+#       chain_is_wired() True (it rebinds the seam's run_chained_decoder_layer to
+#       the real body + sets MMEL_CHAIN_WIRED=1). Without this import the seam would
+#       find the stub and REFUSE to install under the flag (gate 5) — which is the
+#       correct safety, but means the wire-in would be inert. So G2 imports BOTH.
+#
+# Local imports (inside the function) so a CPU box / a non-modern serve that never
+# imports this hook pays nothing, and an ImportError can't break model load (the
+# seam's own gates are all try/except-guarded; a missing module simply no-ops).
+
+@@ def apply_model_specific_patches(model_runner): @@
+     from vllm_gaudi.models.llama4 import (apply_hpu_llama4_post_load_patches, is_hpu_llama4_model)
+     model_runner._has_heterogeneous_layers = is_hpu_llama4_model(model_runner.model)
+     apply_hpu_llama4_post_load_patches(model_runner.model)
++    # --- MMEL L6 wire-in (default off => no-op, stock byte-for-byte) ---
++    # Importing mmel_l6_chain flips chain_is_wired() True (rebinds the seam's
++    # chained-exec body to the real G1 forward); mmel_l6_apply_patches then installs
++    # the per-decoder-layer .forward swap ONLY when MODERN_MOE_EXEC=1. Both imports
++    # are local + the call never raises in the default-off path.
++    try:
++        from vllm_gaudi.v1.worker import mmel_l6_chain  # noqa: F401 (flips chain_is_wired)
++        from vllm_gaudi.v1.worker.mmel_l6_exec import mmel_l6_apply_patches
++        mmel_l6_apply_patches(model_runner)
++    except Exception as _mmel_e:  # never break model load on the wire-in
++        import logging as _logging
++        _logging.getLogger("vllm_gaudi").warning(
++            "[mmel.l6] wire-in skipped (%s: %s); stock path.",
++            type(_mmel_e).__name__, _mmel_e)
+
+
+# ── Apply-by-hand equivalent (if `patch` can't consume the fuzzy hunk above) ──
+# Insert these 11 lines in apply_model_specific_patches, immediately after the
+# `apply_hpu_llama4_post_load_patches(model_runner.model)` line:
+#
+#     # --- MMEL L6 wire-in (default off => no-op, stock byte-for-byte) ---
+#     try:
+#         from vllm_gaudi.v1.worker import mmel_l6_chain  # noqa: F401
+#         from vllm_gaudi.v1.worker.mmel_l6_exec import mmel_l6_apply_patches
+#         mmel_l6_apply_patches(model_runner)
+#     except Exception as _mmel_e:
+#         import logging as _logging
+#         _logging.getLogger("vllm_gaudi").warning(
+#             "[mmel.l6] wire-in skipped (%s: %s); stock path.",
+#             type(_mmel_e).__name__, _mmel_e)
+#
+# After applying: `python -m py_compile vllm-gaudi-patch/worker/hpu_model_runner.py`
+# then run mmel/l6_wirein_ab.sh (B3.1 flag-off byte-identical, B3.2 install smoke).

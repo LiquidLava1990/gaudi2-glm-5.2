@@ -1,0 +1,15 @@
+# Production HPU graph buckets for GLM-5.2 at 448K hot KV / 64 scheduler slots.
+# Format: (batch_size, query_tokens, context_blocks). query_tokens == 1 marks decode.
+# Prompt: four useful query sizes x five context levels, including the exact legal
+# max-context edge for each query size. Decode: the ordinary hot-pool grid through
+# batch 32, plus batch-64 block-table tiers for short, medium, long, and aggregate
+# contexts. The 8192 entry bucket is
+# required when 56+ requests share cached prefix blocks: logical block-table entries
+# can exceed the 3500 distinct physical HBM blocks even though KV occupancy is low.
+# Total = 20 prompt + 24 decode graphs, compiled before API startup.
+(1, 128, [0, 32, 128, 512, 1023])
+(1, 512, [0, 32, 128, 512, 1020])
+(1, 1024, [0, 32, 128, 512, 1016])
+(1, 2048, [0, 32, 128, 512, 1008])
+([1, 2, 4, 8, 16, 32], 1, [128, 512, 3500])
+(64, 1, [128, 512, 1024, 2048, 3500, 8192])

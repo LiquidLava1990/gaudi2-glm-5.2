@@ -1,0 +1,71 @@
+# ============================================================================================
+# READY-TO-APPLY PATCH — bs>1 SEQUENTIAL-op offset-0 `_co` clone (defect-(A) fix)
+# ============================================================================================
+# DO NOT APPLY NOW. The live single-stream decisive test + the in-flight build agents use
+# fused_expert_routed.py on the card. Apply ONLY when the card is free for the bs>1 / MTP-verify
+# on-card step (CONCURRENCY_RUNPLAN.md Step B1) and AFTER the in-flight agents have released the file.
+#
+# WHAT IT FIXES (root cause, pinned by BATCHED_MOE_FIX.md §1A + agent aa33 / a56179ce):
+#   The bs>1 SEQUENTIAL-op path feeds the K experts as `.unbind(0)` VIEWS of the index_select
+#   output. Each view carries storage_offset = k*stride[0]. The kernel's first node on every
+#   weight/zp input is reinterpret_cast int32->uint4 (emit_one_expert L103-110), which on a
+#   NON-zero-storage_offset view reads from the WRONG base -> a real expert dequants GARBAGE ->
+#   the serve's maxAbs~200 / relNorm~1e11 at batch>1. The eager LOOP path is already offset-safe
+#   (it `_co`-clones every slice, L605-616); the captured SEQUENTIAL path is the one that is not.
+#
+# THE FIX: wrap the `.unbind(0)` outputs in `_co` (contiguous-clone to offset-0) exactly as the
+#   eager loop and the monolithic load-time path already do. The K(<=~16) small clones are
+#   negligible at the verify batch and remove the entire wrong-offset read class.
+#   Scales go through `_cs` (the op's bf16 dequant contract: .to(dt).contiguous().clone()).
+#
+# GATE (the change is gated, default-byte-identical to the working bs=1 path):
+#   * T==1 single-recipe fast path is UNTOUCHED (it already uses [1,1] + its own _co/_cs and is
+#     byte-identical). This patch only affects the T>1 branch that builds the SEQUENTIAL op call.
+#   * Default flags OFF (HPU_MOE_ROUTED_BSGT1 unset) => the T>1 SEQUENTIAL path is never taken =>
+#     byte-identical serve. The patch is inert until BSGT1=1 is set for the verify/bs>1 regime.
+#
+# FILE:    hpu-moe-ext/hpu_moe_ext/fused_expert_routed.py
+# ANCHOR:  the `single_op(...)` call in the T>1 SEQUENTIAL branch (the `.unbind(0)` feed).
+#          (BATCHED_MOE_FIX.md cites this as "L573-574"; match on the unique text below, not the
+#          line number — the in-flight agents may have shifted lines. VERIFY the anchor is unique
+#          with: grep -n "list(w13p.unbind(0))" hpu-moe-ext/hpu_moe_ext/fused_expert_routed.py )
+#
+# HOW TO APPLY (when the card is free and the file is released):
+#   1. Confirm the helpers exist (they do, L462-465): `_co(t)=t.contiguous().clone()` and
+#      `_cs(t)=t.to(dt).contiguous().clone()`.
+#   2. Confirm the anchor is exactly the 3 lines in the "BEFORE" block (one grep hit).
+#   3. Replace the BEFORE block with the AFTER block (an Edit on those 3 lines).
+#   4. ADVERSARIAL CHECK (per the triple-check rule): also keep a copy WITHOUT the clone so the
+#      on-card test can A/B with-clone (relNorm<1e-2) vs without-clone (relNorm>>1) and PROVE the
+#      clone is the fix, not a coincidence (CONCURRENCY_RUNPLAN.md Step B1 adversarial).
+# ============================================================================================
+
+# ---------------------------------- BEFORE (current) ----------------------------------------
+# The `rws` line above it is already offset-safe (.contiguous() on each unbind). The THREE
+# weight/scale/zp `.unbind(0)` lists below are the defect — they pass offset views straight in:
+
+            out = single_op(
+                x_op,
+                list(w13p.unbind(0)), list(s13b.unbind(0)), list(z13.unbind(0)),
+                list(w2p.unbind(0)), list(s2b.unbind(0)), list(z2.unbind(0)),
+                rws)                                                    # [T, H] bf16
+
+# ---------------------------------- AFTER (patched) -----------------------------------------
+# Each per-expert weight/zp slice -> offset-0 contiguous clone via `_co`; each scale -> `_cs`
+# (the bf16 dequant-contract clone). `_co`/`_cs` are the SAME helpers the eager loop (L605-616)
+# and the T==1 path already use, so this is the proven offset-0 discipline, applied to the
+# SEQUENTIAL op feed. The K small clones are negligible at the verify batch.
+
+            out = single_op(
+                x_op,
+                [_co(t) for t in w13p.unbind(0)], [_cs(t) for t in s13b.unbind(0)], [_co(t) for t in z13.unbind(0)],
+                [_co(t) for t in w2p.unbind(0)],  [_cs(t) for t in s2b.unbind(0)],  [_co(t) for t in z2.unbind(0)],
+                rws)                                                    # [T, H] bf16
+
+# ============================================================================================
+# NOTE ON s13b / s2b vs s13 / s2:  the SEQUENTIAL branch builds `s13b`/`s2b` (the already-bf16
+# scale tensors for the batched feed). `_cs` does `.to(dt)` which is a no-op if they are already
+# `dt`(bf16) + then `.contiguous().clone()` -> offset-0. If a future refactor renames s13b/s2b,
+# re-anchor on the `single_op(` call, NOT the variable names. The load-bearing change is the
+# offset-0 clone on the 6 weight/scale/zp lists; `rws` is already safe and is left as-is.
+# ============================================================================================
