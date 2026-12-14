@@ -268,5 +268,5 @@ or lives at concurrency).
   (n_routed_experts=256, num_experts_per_tok=8 → E=32 local/rank, top_k=8, H=6144, I=2048).
 - **On-card test:** `$HOME/AI/hpu-moe-ext/tests/test_fused_moe_routed.py`
   (`T H I GS E K top_k`; gate relNorm<0.08; `.../build/libmoe_fused_routed_lazy.so` present).
-- **Banked-result provenance:** `~/.claude/.../memory/glm52-single-stream-rootcause.md`
+- **Banked-result provenance:** `internal root-cause notes (glm52-single-stream-rootcause.md)`
   (2026-06-19 "INT4-bs>1 VERIFY-FIX WORKS … 196→136.9 ms, accept 2.09 → 15.3 tok/s").
